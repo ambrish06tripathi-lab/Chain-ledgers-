@@ -284,10 +284,15 @@ describe('Express HTTP API Integration', () => {
     const data = await res.json();
     assert.equal(data.configured, false);
     assert.equal(data.provider, 'google_gemini');
-    assert.equal(data.mode, 'not_configured');
+    assert.equal(data.mode, 'deterministic_only');
     assert.equal(data.source, 'deterministic_only');
+    assert.equal(data.reason, 'not_configured');
+    assert.equal(data.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(data.model, null);
     assert.equal(data.aiRecommendation, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(data.disclaimer), false);
     assert.ok(data.deterministicSummary);
+    assert.ok(Array.isArray(data.ruleBasedObservations) && data.ruleBasedObservations.length > 0);
   });
 
   it('POST /api/scan parses an uploaded TXT utility bill safely', async () => {
@@ -455,15 +460,18 @@ describe('Google Gemini Developer API Advisor Service', () => {
 
     assert.equal(out.body.configured, true);
     assert.equal(out.body.mode, 'gemini_api');
-    assert.equal(out.body.source, 'ai_generated');
+    assert.equal(out.body.source, 'gemini_api');
+    assert.equal(out.body.statusLabel, 'Live AI Response — Google Gemini');
     assert.equal(out.body.provider, 'google_gemini');
     assert.equal(out.body.model, 'gemini-3.5-flash-lite');
     assert.ok(out.body.aiRecommendation.includes('Electricity'));
+    assert.ok(out.body.disclaimer.includes('AI-generated guidance from Google Gemini'));
     assert.equal(out.body.deterministicSummary.totalKgCO2e, 984);
+    assert.ok(Array.isArray(out.body.ruleBasedObservations) && out.body.ruleBasedObservations.length > 0);
     assert.equal(JSON.stringify(out.body).includes(fakeSecret), false);
   });
 
-  it('handles missing API key without making any network call', async () => {
+  it('handles missing API key without making any network call and returns deterministic_only', async () => {
     let called = false;
     const out = await callGeminiAdvisor({
       question: 'Check my inventory',
@@ -475,10 +483,15 @@ describe('Google Gemini Developer API Advisor Service', () => {
     assert.equal(called, false);
     assert.equal(out.status, 200);
     assert.equal(out.body.configured, false);
-    assert.equal(out.body.mode, 'not_configured');
+    assert.equal(out.body.mode, 'deterministic_only');
     assert.equal(out.body.source, 'deterministic_only');
+    assert.equal(out.body.reason, 'not_configured');
+    assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(out.body.model, null);
     assert.equal(out.body.aiRecommendation, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
     assert.equal(out.body.deterministicSummary.totalKgCO2e, 984);
+    assert.ok(Array.isArray(out.body.ruleBasedObservations) && out.body.ruleBasedObservations.length > 0);
   });
 
   it('handles invalid API key (400 API_KEY_INVALID and 403) without leaking secrets', async () => {
@@ -500,12 +513,18 @@ describe('Google Gemini Developer API Advisor Service', () => {
       });
       assert.equal(out.status, 502);
       assert.equal(out.body.code, 'AI_INVALID_API_KEY');
+      assert.equal(out.body.source, 'deterministic_only');
+      assert.equal(out.body.mode, 'deterministic_only');
+      assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+      assert.equal(out.body.model, null);
+      assert.equal(out.body.aiRecommendation, null);
+      assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
       assert.equal(JSON.stringify(out.body).includes(secret), false);
       assert.ok(out.body.deterministicSummary);
     }
   });
 
-  it('handles request timeouts cleanly with HTTP 504', async () => {
+  it('handles request timeouts cleanly with HTTP 504 and deterministic_only metadata', async () => {
     const out = await callGeminiAdvisor({
       question: 'Test timeout',
       plant: samplePlant,
@@ -520,6 +539,12 @@ describe('Google Gemini Developer API Advisor Service', () => {
     });
     assert.equal(out.status, 504);
     assert.equal(out.body.code, 'AI_TIMEOUT');
+    assert.equal(out.body.source, 'deterministic_only');
+    assert.equal(out.body.mode, 'deterministic_only');
+    assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(out.body.model, null);
+    assert.equal(out.body.aiRecommendation, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
     assert.ok(out.body.deterministicSummary);
   });
 
@@ -573,6 +598,12 @@ describe('Google Gemini Developer API Advisor Service', () => {
       });
       assert.equal(out.status, tc.expectStatus, tc.name);
       assert.equal(out.body.code, tc.expectCode, tc.name);
+      assert.equal(out.body.source, 'deterministic_only', tc.name);
+      assert.equal(out.body.mode, 'deterministic_only', tc.name);
+      assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only', tc.name);
+      assert.equal(out.body.model, null, tc.name);
+      assert.equal(out.body.aiRecommendation, null, tc.name);
+      assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false, tc.name);
     }
 
     for (const badUrl of ['http://127.0.0.1:9999', 'https://evil.example/v1beta', 'http://generativelanguage.googleapis.com/v1beta']) {
@@ -582,6 +613,10 @@ describe('Google Gemini Developer API Advisor Service', () => {
       });
       assert.equal(badHost.status, 500, badUrl);
       assert.equal(badHost.body.code, 'AI_INVALID_BASE_URL', badUrl);
+      assert.equal(badHost.body.source, 'deterministic_only', badUrl);
+      assert.equal(badHost.body.mode, 'deterministic_only', badUrl);
+      assert.equal(badHost.body.model, null, badUrl);
+      assert.equal(badHost.body.aiRecommendation, null, badUrl);
     }
 
     const badModel = await callGeminiAdvisor({
@@ -590,5 +625,9 @@ describe('Google Gemini Developer API Advisor Service', () => {
     });
     assert.equal(badModel.status, 500);
     assert.equal(badModel.body.code, 'AI_INVALID_MODEL');
+    assert.equal(badModel.body.source, 'deterministic_only');
+    assert.equal(badModel.body.mode, 'deterministic_only');
+    assert.equal(badModel.body.model, null);
+    assert.equal(badModel.body.aiRecommendation, null);
   });
 });

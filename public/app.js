@@ -879,12 +879,11 @@ function renderScanner() {
 function renderAssistant() {
   const aiReady = Boolean(state.features.aiAdvisor);
   const aiProviderLabel = state.features.aiProviderLabel || 'Google Gemini Developer API';
-  const aiDefaultModel = state.features.aiDefaultModel || 'gemini-3.5-flash-lite';
   const aiConfigIssue = state.features.aiConfigIssue || null;
   const statusBanner = aiReady
     ? `
-      <div class="notice notice-success" style="margin-bottom:18px">
-        ${esc(aiProviderLabel)} configured on server · Model: <code>${esc(state.features.aiModel || aiDefaultModel)}</code>. API keys remain strictly server-side.
+      <div class="notice notice-neutral" style="margin-bottom:18px">
+        ${esc(aiProviderLabel)} credentials are configured on the server. Each response indicates whether live Gemini output succeeded; the confirmed model name is shown only after a successful response. API keys remain strictly server-side.
       </div>
     `
     : aiConfigIssue === 'AI_INVALID_BASE_URL'
@@ -896,12 +895,12 @@ function renderAssistant() {
       : aiConfigIssue === 'AI_INVALID_MODEL'
         ? `
       <div class="notice notice-error" style="margin-bottom:18px">
-        <strong>${esc(aiProviderLabel)} configuration error (<code>AI_INVALID_MODEL</code>):</strong> Configured <code>AI_MODEL</code> contains unsupported characters. Clear <code>AI_MODEL</code> to use the default (<code>${esc(aiDefaultModel)}</code>) or specify a supported Gemini model ID.
+        <strong>${esc(aiProviderLabel)} configuration error (<code>AI_INVALID_MODEL</code>):</strong> Configured <code>AI_MODEL</code> contains unsupported characters. Clear <code>AI_MODEL</code> to use the default or specify a supported Gemini model ID.
       </div>
     `
         : `
       <div class="notice" style="margin-bottom:18px">
-        <strong>${esc(aiProviderLabel)} not configured on server:</strong> Set <code>AI_API_KEY</code> in server environment variables to enable live Gemini responses (default model: <code>${esc(aiDefaultModel)}</code>; optional <code>AI_MODEL</code> and <code>AI_BASE_URL</code>). Submitting a prompt below runs only a transparent deterministic data check from your recorded entries — never fake AI output.
+        <strong>AI provider unavailable — deterministic analysis only:</strong> Set <code>AI_API_KEY</code> in server environment variables to enable Google Gemini responses. Submitting a prompt below runs deterministic analysis from your recorded entries — never fake AI output.
       </div>
     `;
   return `
@@ -918,13 +917,26 @@ function renderAssistant() {
 
     <div class="surface stack">
       <div class="chat-log" id="chatLog">
-        ${state.chatHistory.length ? state.chatHistory.map(m => `
-          <div class="chat-msg ${m.role === 'user' ? 'user' : ''}">
-            ${m.meta ? `<div class="hint" style="margin-bottom:6px;font-weight:600">${esc(m.meta)}</div>` : ''}
-            ${m.deterministic ? `<div class="notice notice-neutral" style="margin-bottom:10px;white-space:pre-wrap"><strong>Deterministic data summary (computed from your records):</strong>\n${esc(m.deterministic)}</div>` : ''}
-            <div style="white-space:pre-wrap">${esc(m.text)}</div>
-          </div>
-        `).join('') : `
+        ${state.chatHistory.length ? state.chatHistory.map(m => {
+          if (m.role === 'user') {
+            return `<div class="chat-msg user"><div style="white-space:pre-wrap">${esc(m.text)}</div></div>`;
+          }
+          const isLive = m.source === 'gemini_api' && Boolean(m.aiText);
+          return `
+            <div class="chat-msg">
+              <div class="hint" style="margin-bottom:8px;font-weight:700;color:${isLive ? 'var(--accent)' : 'var(--warn)'}">
+                ${esc(m.meta || (isLive ? 'Live AI Response — Google Gemini' : 'AI provider unavailable — deterministic analysis only'))}${isLive && m.model ? ` · Model: <code>${esc(m.model)}</code>` : ''}
+              </div>
+              ${m.deterministic ? `<div class="notice notice-neutral" style="margin-bottom:10px;white-space:pre-wrap"><strong>Deterministic calculations (computed from your records — not AI-generated):</strong>\n${esc(m.deterministic)}</div>` : ''}
+              ${isLive ? `
+                <div style="margin-bottom:10px;white-space:pre-wrap"><strong>AI-generated recommendation:</strong>\n${esc(m.aiText)}</div>
+              ` : `
+                <div style="margin-bottom:10px;white-space:pre-wrap">${esc(m.text)}</div>
+              `}
+              ${m.disclaimer ? `<div class="hint" style="border-top:1px solid var(--border);padding-top:8px">${esc(m.disclaimer)}</div>` : ''}
+            </div>
+          `;
+        }).join('') : `
           <div class="empty-state">
             <p>Ask about your Scope 1/2/3 breakdown, missing data, or Indian/global reporting readiness.</p>
           </div>
@@ -2092,6 +2104,39 @@ document.addEventListener('submit', async e => {
       if (det.missingDataWarnings?.length) lines.push(`Missing data: ${det.missingDataWarnings.join(' ')}`);
       return lines.join('\n');
     };
+    const buildAssistantEntry = payload => {
+      const detText = formatDet(payload?.deterministicSummary);
+      const isLiveGemini = payload?.source === 'gemini_api'
+        && typeof payload?.aiRecommendation === 'string'
+        && payload.aiRecommendation.trim().length > 0;
+      if (isLiveGemini) {
+        const confirmedModel = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : null;
+        return {
+          role: 'assistant',
+          source: 'gemini_api',
+          model: confirmedModel,
+          meta: 'Live AI Response — Google Gemini',
+          deterministic: detText,
+          aiText: payload.aiRecommendation.trim(),
+          disclaimer: 'AI-generated guidance from Google Gemini based strictly on the supplied data. Independently verify calculations, emission factors, and statutory obligations before acting. This is NOT legal advice or a compliance certificate.'
+        };
+      }
+      const obs = Array.isArray(payload?.ruleBasedObservations) && payload.ruleBasedObservations.length
+        ? payload.ruleBasedObservations.join('\n\n')
+        : '';
+      const detail = payload?.error || payload?.providerMessage || '';
+      const bodyParts = [detail, obs].filter(Boolean);
+      return {
+        role: 'assistant',
+        source: 'deterministic_only',
+        model: null,
+        meta: 'AI provider unavailable — deterministic analysis only',
+        deterministic: detText,
+        aiText: null,
+        text: bodyParts.join('\n\n') || 'Unable to reach the Google Gemini API. No AI-generated output was produced.',
+        disclaimer: 'Deterministic analysis only — no AI-generated output was produced. The summary and observations above are calculated strictly from your entered data and are NOT legal or regulatory advice.'
+      };
+    };
     try {
       const res = await api('/api/advisor', {
         method: 'POST',
@@ -2102,31 +2147,12 @@ document.addEventListener('submit', async e => {
           complianceScreening: state.lastCompliance
         }
       });
-      const detText = formatDet(res.deterministicSummary);
-      if (res.mode === 'gemini_api' && res.aiRecommendation) {
-        state.chatHistory.push({
-          role: 'assistant',
-          meta: `AI-Generated Recommendation · Google Gemini (${res.model})`,
-          deterministic: detText,
-          text: `${res.aiRecommendation}\n\n${res.disclaimer || ''}`
-        });
-      } else {
-        const obs = Array.isArray(res.ruleBasedObservations) ? res.ruleBasedObservations.join('\n\n') : String(res.advice || '');
-        state.chatHistory.push({
-          role: 'assistant',
-          meta: 'Gemini API NOT configured — deterministic data check only',
-          deterministic: detText,
-          text: `${res.providerMessage ? res.providerMessage + '\n\n' : ''}${obs}\n\n${res.disclaimer || ''}`
-        });
-      }
+      state.chatHistory.push(buildAssistantEntry(res));
     } catch (err) {
-      const detText = formatDet(err?.data?.deterministicSummary);
-      state.chatHistory.push({
-        role: 'assistant',
-        meta: `Error (${err?.data?.code || 'REQUEST_FAILED'}) — Live AI unavailable`,
-        deterministic: detText,
-        text: err.message
-      });
+      const payload = err?.data && typeof err.data === 'object'
+        ? { ...err.data, error: err.data.error || err.message, source: 'deterministic_only', model: null, aiRecommendation: null }
+        : { source: 'deterministic_only', model: null, aiRecommendation: null, error: err.message };
+      state.chatHistory.push(buildAssistantEntry(payload));
     }
     renderCurrentRoute();
     return;

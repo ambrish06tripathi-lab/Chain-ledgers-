@@ -7,6 +7,14 @@ export const DEFAULT_GEMINI_BASE_URL = `https://${ALLOWED_GEMINI_HOST}/v1beta`;
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_AI_TIMEOUT_MS = 15_000;
 
+export const ADVISOR_MODE_GEMINI = 'gemini_api';
+export const ADVISOR_MODE_DETERMINISTIC = 'deterministic_only';
+export const ADVISOR_LABEL_GEMINI = 'Live AI Response — Google Gemini';
+export const ADVISOR_LABEL_DETERMINISTIC = 'AI provider unavailable — deterministic analysis only';
+
+const GEMINI_DISCLAIMER = 'AI-generated guidance from Google Gemini based strictly on the supplied data. Independently verify calculations, emission factors, and statutory obligations before acting. This is NOT legal advice or a compliance certificate.';
+const DETERMINISTIC_DISCLAIMER = 'Deterministic analysis only — no AI-generated output was produced. The summary and observations above are calculated strictly from your entered data and are NOT legal or regulatory advice.';
+
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{2,100}$/;
 
 const SYSTEM_INSTRUCTION = [
@@ -244,6 +252,35 @@ export function extractGeminiText(payload) {
     .trim();
 }
 
+function buildDeterministicResponse({
+  configured,
+  reason,
+  ctx,
+  code = null,
+  error = null,
+  providerMessage = null
+}) {
+  return {
+    configured: Boolean(configured),
+    provider: 'google_gemini',
+    mode: ADVISOR_MODE_DETERMINISTIC,
+    source: ADVISOR_MODE_DETERMINISTIC,
+    reason,
+    statusLabel: ADVISOR_LABEL_DETERMINISTIC,
+    ...(code ? { code } : {}),
+    ...(error ? { error } : {}),
+    ...(providerMessage ? { providerMessage } : {}),
+    model: null,
+    totalKgCO2e: ctx.deterministicSummary.totalKgCO2e,
+    dataCompletenessPercent: ctx.deterministicSummary.dataCompletenessPercent,
+    deterministicSummary: ctx.deterministicSummary,
+    ruleBasedObservations: ctx.deterministicObservations,
+    aiRecommendation: null,
+    advice: ctx.deterministicObservations,
+    disclaimer: DETERMINISTIC_DISCLAIMER
+  };
+}
+
 export async function callGeminiAdvisor({
   question = '',
   audits = [],
@@ -261,20 +298,12 @@ export async function callGeminiAdvisor({
   if (!apiKey) {
     return {
       status: 200,
-      body: {
+      body: buildDeterministicResponse({
         configured: false,
-        provider: 'google_gemini',
-        mode: 'not_configured',
-        source: 'deterministic_only',
+        reason: 'not_configured',
         providerMessage: 'Live Green AI Assistant is not configured on this server. Set AI_API_KEY (and optionally AI_MODEL, AI_BASE_URL) in server environment variables to enable Google Gemini responses.',
-        totalKgCO2e: ctx.deterministicSummary.totalKgCO2e,
-        dataCompletenessPercent: ctx.deterministicSummary.dataCompletenessPercent,
-        deterministicSummary: ctx.deterministicSummary,
-        ruleBasedObservations: ctx.deterministicObservations,
-        aiRecommendation: null,
-        advice: ctx.deterministicObservations,
-        disclaimer: 'Gemini AI provider is NOT configured. The observations above are deterministic calculations from your entered data — not AI-generated output and not legal or regulatory advice.'
-      }
+        ctx
+      })
     };
   }
 
@@ -284,15 +313,13 @@ export async function callGeminiAdvisor({
   } catch (err) {
     return {
       status: err.status || 500,
-      body: {
+      body: buildDeterministicResponse({
         configured: false,
-        provider: 'google_gemini',
-        mode: 'configuration_error',
-        source: 'deterministic_only',
+        reason: 'configuration_error',
         code: err.code || 'AI_CONFIG_ERROR',
         error: err.message,
-        deterministicSummary: ctx.deterministicSummary
-      }
+        ctx
+      })
     };
   }
 
@@ -346,24 +373,24 @@ export async function callGeminiAdvisor({
     if (err?.name === 'AbortError' || controller.signal.aborted) {
       return {
         status: 504,
-        body: {
+        body: buildDeterministicResponse({
           configured: true,
-          provider: 'google_gemini',
+          reason: 'timeout',
           code: 'AI_TIMEOUT',
           error: `Gemini API request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`,
-          deterministicSummary: ctx.deterministicSummary
-        }
+          ctx
+        })
       };
     }
     return {
       status: 502,
-      body: {
+      body: buildDeterministicResponse({
         configured: true,
-        provider: 'google_gemini',
+        reason: 'network_error',
         code: 'AI_NETWORK_ERROR',
         error: 'Could not reach the Google Gemini API endpoint. Check network connectivity and AI_BASE_URL.',
-        deterministicSummary: ctx.deterministicSummary
-      }
+        ctx
+      })
     };
   } finally {
     clearTimeout(timer);
@@ -375,13 +402,13 @@ export async function callGeminiAdvisor({
   } catch {
     return {
       status: 502,
-      body: {
+      body: buildDeterministicResponse({
         configured: true,
-        provider: 'google_gemini',
+        reason: 'invalid_response',
         code: 'AI_INVALID_RESPONSE',
         error: 'Gemini API returned an unreadable response.',
-        deterministicSummary: ctx.deterministicSummary
-      }
+        ctx
+      })
     };
   }
 
@@ -389,13 +416,13 @@ export async function callGeminiAdvisor({
     const mapped = classifyGeminiHttpError(response.status, data);
     return {
       status: mapped.httpStatus,
-      body: {
+      body: buildDeterministicResponse({
         configured: true,
-        provider: 'google_gemini',
+        reason: 'provider_error',
         code: mapped.code,
         error: mapped.error,
-        deterministicSummary: ctx.deterministicSummary
-      }
+        ctx
+      })
     };
   }
 
@@ -404,15 +431,15 @@ export async function callGeminiAdvisor({
     const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
     return {
       status: 502,
-      body: {
+      body: buildDeterministicResponse({
         configured: true,
-        provider: 'google_gemini',
+        reason: 'empty_response',
         code: 'AI_EMPTY_RESPONSE',
         error: blockReason
           ? 'Gemini API did not return text for this request. Rephrase your question and try again.'
           : 'Gemini API returned an empty response.',
-        deterministicSummary: ctx.deterministicSummary
-      }
+        ctx
+      })
     };
   }
 
@@ -421,8 +448,9 @@ export async function callGeminiAdvisor({
     body: {
       configured: true,
       provider: 'google_gemini',
-      mode: 'gemini_api',
-      source: 'ai_generated',
+      mode: ADVISOR_MODE_GEMINI,
+      source: ADVISOR_MODE_GEMINI,
+      statusLabel: ADVISOR_LABEL_GEMINI,
       model,
       totalKgCO2e: ctx.deterministicSummary.totalKgCO2e,
       dataCompletenessPercent: ctx.deterministicSummary.dataCompletenessPercent,
@@ -430,7 +458,7 @@ export async function callGeminiAdvisor({
       ruleBasedObservations: ctx.deterministicObservations,
       aiRecommendation: aiText,
       advice: aiText,
-      disclaimer: 'AI-generated guidance from Google Gemini based strictly on the supplied data. Independently verify calculations, emission factors, and statutory obligations before acting. This is NOT legal advice or a compliance certificate.'
+      disclaimer: GEMINI_DISCLAIMER
     }
   };
 }
