@@ -298,7 +298,7 @@ describe('Express HTTP API Integration', () => {
     assert.equal(data.mode, 'deterministic_only');
     assert.equal(data.source, 'deterministic_only');
     assert.equal(data.reason, 'not_configured');
-    assert.equal(data.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(data.statusLabel, 'Deterministic Data Check Only');
     assert.equal(data.model, null);
     assert.equal(data.aiRecommendation, null);
     assert.equal(/AI-generated guidance from Google Gemini/i.test(data.disclaimer), false);
@@ -497,7 +497,7 @@ describe('Google Gemini Developer API Advisor Service', () => {
     assert.equal(out.body.mode, 'deterministic_only');
     assert.equal(out.body.source, 'deterministic_only');
     assert.equal(out.body.reason, 'not_configured');
-    assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(out.body.statusLabel, 'Deterministic Data Check Only');
     assert.equal(out.body.model, null);
     assert.equal(out.body.aiRecommendation, null);
     assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
@@ -526,7 +526,7 @@ describe('Google Gemini Developer API Advisor Service', () => {
       assert.equal(out.body.code, 'AI_INVALID_API_KEY');
       assert.equal(out.body.source, 'deterministic_only');
       assert.equal(out.body.mode, 'deterministic_only');
-      assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+      assert.equal(out.body.statusLabel, 'Deterministic Data Check Only');
       assert.equal(out.body.model, null);
       assert.equal(out.body.aiRecommendation, null);
       assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
@@ -552,7 +552,7 @@ describe('Google Gemini Developer API Advisor Service', () => {
     assert.equal(out.body.code, 'AI_TIMEOUT');
     assert.equal(out.body.source, 'deterministic_only');
     assert.equal(out.body.mode, 'deterministic_only');
-    assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(out.body.statusLabel, 'Deterministic Data Check Only');
     assert.equal(out.body.model, null);
     assert.equal(out.body.aiRecommendation, null);
     assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false);
@@ -611,7 +611,7 @@ describe('Google Gemini Developer API Advisor Service', () => {
       assert.equal(out.body.code, tc.expectCode, tc.name);
       assert.equal(out.body.source, 'deterministic_only', tc.name);
       assert.equal(out.body.mode, 'deterministic_only', tc.name);
-      assert.equal(out.body.statusLabel, 'AI provider unavailable — deterministic analysis only', tc.name);
+      assert.equal(out.body.statusLabel, 'Deterministic Data Check Only', tc.name);
       assert.equal(out.body.model, null, tc.name);
       assert.equal(out.body.aiRecommendation, null, tc.name);
       assert.equal(/AI-generated guidance from Google Gemini/i.test(out.body.disclaimer), false, tc.name);
@@ -698,30 +698,60 @@ describe('Google Gemini Developer API Advisor Service', () => {
     const formatDet = det => (det ? `Total: ${det.totalKgCO2e}` : '');
     const buildAssistantEntry = new Function('formatDet', `${match[0]}; return buildAssistantEntry;`)(formatDet);
 
+    // Actual production response shape captured from POST https://chainlegender.onrender.com/api/advisor
     const live = buildAssistantEntry({
+      configured: true,
+      provider: 'google_gemini',
+      mode: 'gemini_api',
       source: 'gemini_api',
+      statusLabel: 'Live AI Response — Google Gemini',
       model: 'gemini-3.5-flash-lite',
-      deterministicSummary: { totalKgCO2e: 984 },
-      aiRecommendation: 'Prioritize purchased electricity.'
+      totalKgCO2e: 0,
+      dataCompletenessPercent: 0,
+      deterministicSummary: { totalKgCO2e: 0, totalTCO2e: 0, scope1KgCO2e: 0, scope2KgCO2e: 0, scope3KgCO2e: 0, dataCompletenessPercent: 0, missingDataWarnings: ['No emission records logged yet.'] },
+      ruleBasedObservations: ['No audit entries provided yet.'],
+      aiRecommendation: 'Priority Reduction Actions\n- Unverified estimate / AI Recommendation: Establish baseline activity data collection.',
+      advice: 'Priority Reduction Actions\n- Unverified estimate / AI Recommendation: Establish baseline activity data collection.',
+      disclaimer: 'AI-generated guidance from Google Gemini based strictly on the supplied data.'
     });
     assert.equal(live.source, 'gemini_api');
     assert.equal(live.meta, 'Live AI Response — Google Gemini');
     assert.equal(live.model, 'gemini-3.5-flash-lite');
+    assert.ok(live.aiText.includes('AI Recommendation'));
     assert.ok(live.disclaimer.includes('AI-generated guidance from Google Gemini'));
 
+    // Deterministic mode must NEVER be treated as Gemini even if text contains [AI Recommendation] or contradictory disclaimer
     const fallback = buildAssistantEntry({
+      configured: false,
+      provider: 'google_gemini',
+      mode: 'deterministic_only',
       source: 'deterministic_only',
+      statusLabel: 'Deterministic Data Check Only',
       model: 'gemini-3.5-flash-lite',
       deterministicSummary: { totalKgCO2e: 984 },
-      ruleBasedObservations: ['Review electricity invoices first.'],
+      ruleBasedObservations: ['[AI Recommendation] Review electricity invoices first.'],
       error: 'Gemini API request timed out.',
       disclaimer: 'AI-generated guidance from Google Gemini'
     });
     assert.equal(fallback.source, 'deterministic_only');
-    assert.equal(fallback.meta, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(fallback.meta, 'Deterministic Data Check Only');
     assert.equal(fallback.model, null);
     assert.equal(fallback.aiText, null);
     assert.equal(/AI-generated guidance from Google Gemini/i.test(fallback.disclaimer), false);
+
+    // Even if legacy mode field says gemini_api or text contains [AI Recommendation], authoritative source === deterministic_only wins
+    const conflicting = buildAssistantEntry({
+      mode: 'gemini_api',
+      source: 'deterministic_only',
+      model: 'gemini-3.5-flash-lite',
+      aiRecommendation: '[AI Recommendation] Should never be shown as live Gemini',
+      ruleBasedObservations: ['No emission records logged yet.']
+    });
+    assert.equal(conflicting.source, 'deterministic_only');
+    assert.equal(conflicting.meta, 'Deterministic Data Check Only');
+    assert.equal(conflicting.model, null);
+    assert.equal(conflicting.aiText, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(conflicting.disclaimer), false);
 
     const missingText = buildAssistantEntry({
       source: 'gemini_api',
@@ -729,6 +759,7 @@ describe('Google Gemini Developer API Advisor Service', () => {
       aiRecommendation: '   '
     });
     assert.equal(missingText.source, 'deterministic_only');
+    assert.equal(missingText.meta, 'Deterministic Data Check Only');
     assert.equal(missingText.model, null);
     assert.equal(/AI-generated guidance from Google Gemini/i.test(missingText.disclaimer), false);
   });

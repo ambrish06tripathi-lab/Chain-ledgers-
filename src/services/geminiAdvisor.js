@@ -10,7 +10,7 @@ export const DEFAULT_AI_TIMEOUT_MS = 15_000;
 export const ADVISOR_MODE_GEMINI = 'gemini_api';
 export const ADVISOR_MODE_DETERMINISTIC = 'deterministic_only';
 export const ADVISOR_LABEL_GEMINI = 'Live AI Response — Google Gemini';
-export const ADVISOR_LABEL_DETERMINISTIC = 'AI provider unavailable — deterministic analysis only';
+export const ADVISOR_LABEL_DETERMINISTIC = 'Deterministic Data Check Only';
 
 const GEMINI_DISCLAIMER = 'AI-generated guidance from Google Gemini based strictly on the supplied data. Independently verify calculations, emission factors, and statutory obligations before acting. This is NOT legal advice or a compliance certificate.';
 const DETERMINISTIC_DISCLAIMER = 'Deterministic analysis only — no AI-generated output was produced. The summary and observations above are calculated strictly from your entered data and are NOT legal or regulatory advice.';

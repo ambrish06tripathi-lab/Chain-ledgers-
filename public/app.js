@@ -900,7 +900,7 @@ function renderAssistant() {
     `
         : `
       <div class="notice" style="margin-bottom:18px">
-        <strong>AI provider unavailable — deterministic analysis only:</strong> Set <code>AI_API_KEY</code> in server environment variables to enable Google Gemini responses. Submitting a prompt below runs deterministic analysis from your recorded entries — never fake AI output.
+        <strong>Deterministic Data Check Only:</strong> Set <code>AI_API_KEY</code> in server environment variables to enable Google Gemini responses. Submitting a prompt below runs deterministic analysis from your recorded entries — never fake AI output.
       </div>
     `;
   return `
@@ -925,7 +925,7 @@ function renderAssistant() {
           return `
             <div class="chat-msg">
               <div class="hint" style="margin-bottom:8px;font-weight:700;color:${isLive ? 'var(--accent)' : 'var(--warn)'}">
-                ${esc(m.meta || (isLive ? 'Live AI Response — Google Gemini' : 'AI provider unavailable — deterministic analysis only'))}${isLive && m.model ? ` · Model: <code>${esc(m.model)}</code>` : ''}
+                ${esc(m.meta || (isLive ? 'Live AI Response — Google Gemini' : 'Deterministic Data Check Only'))}${isLive && m.model ? ` · Model: <code>${esc(m.model)}</code>` : ''}
               </div>
               ${m.deterministic ? `<div class="notice notice-neutral" style="margin-bottom:10px;white-space:pre-wrap"><strong>Deterministic calculations (computed from your records — not AI-generated):</strong>\n${esc(m.deterministic)}</div>` : ''}
               ${isLive ? `
@@ -2130,7 +2130,7 @@ document.addEventListener('submit', async e => {
         role: 'assistant',
         source: 'deterministic_only',
         model: null,
-        meta: 'AI provider unavailable — deterministic analysis only',
+        meta: 'Deterministic Data Check Only',
         deterministic: detText,
         aiText: null,
         text: bodyParts.join('\n\n') || 'Unable to reach the Google Gemini API. No AI-generated output was produced.',

@@ -37,7 +37,7 @@ Model note: `gemini-3.5-flash-lite` was live-verified against the Gemini Develop
 Behavior guarantees:
 - Each request includes plant context, Scope 1/2/3 breakdowns, missing-data checks, and server-computed India/International compliance screening results.
 - Responses separate `deterministicSummary` (math from your logged records) from `aiRecommendation` (Gemini output).
-- When `AI_API_KEY` is unset (or an upstream call fails), `POST /api/advisor` returns `mode: "deterministic_only"`, `source: "deterministic_only"`, `model: null`, `aiRecommendation: null`, and `statusLabel: "AI provider unavailable — deterministic analysis only"` without fabricating AI output.
+- When `AI_API_KEY` is unset (or an upstream call fails), `POST /api/advisor` returns `mode: "deterministic_only"`, `source: "deterministic_only"`, `model: null`, `aiRecommendation: null`, and `statusLabel: "Deterministic Data Check Only"` without fabricating AI output.
 - Only when Gemini returns a valid recommendation does `POST /api/advisor` return `mode: "gemini_api"`, `source: "gemini_api"`, `model: "<confirmed-model>"`, and `statusLabel: "Live AI Response — Google Gemini"`.
 - Upstream invalid keys, unknown models, rate limits, temporary overload, timeouts, and provider failures return explicit HTTP errors (`502`, `429`, `503`, `504`) alongside `deterministicSummary` so failures are never masked as AI output.
 
