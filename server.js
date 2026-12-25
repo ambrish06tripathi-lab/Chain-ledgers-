@@ -20,7 +20,6 @@ import {
   createRateLimiter,
   documentUpload,
   escapeHtml,
-  isValidBaseUrl,
   isValidEmail,
   safeUrl,
   timingSafeEqualHex,
@@ -34,6 +33,7 @@ import {
   supabasePublic,
   writeAuditLog
 } from './src/services/supabase.js';
+import { callGeminiAdvisor } from './src/services/geminiAdvisor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -369,108 +369,27 @@ app.post('/api/scan', scanLimiter, documentUpload.single('file'), async (req, re
   }
 });
 
-// --- GREEN AI ASSISTANT ---
+// --- GREEN AI ASSISTANT (GOOGLE GEMINI DEVELOPER API) ---
 app.post('/api/advisor', aiLimiter, async (req, res) => {
-  const { audits = [], plant = null, question = '' } = req.body || {};
+  const { audits = [], plant = null, question = '', complianceScreening = null } = req.body || {};
   if (!Array.isArray(audits) || audits.length > 500) {
     return res.status(400).json({ error: 'audits must be an array of up to 500 entries.' });
   }
-
-  const cleanAudits = audits
-    .map(a => ({
-      name: cleanText(a?.name || 'Audit', 100),
-      source: cleanText(a?.source || a?.label || 'unknown', 60),
-      scope: cleanText(a?.scope || '', 20),
-      quantity: Number(a?.quantity) || 0,
-      unit: cleanText(a?.unit || '', 30),
-      kgCO2e: Number(a?.kg ?? a?.kgCO2e ?? a?.kg_co2e) || 0,
-      period: cleanText(a?.period || '', 20)
-    }))
-    .filter(a => a.quantity >= 0 && a.kgCO2e >= 0);
-
-  const summary = summarizeEmissions(cleanAudits, plant);
-  const safeQuestion = cleanText(question, 1000);
-
-  if (!config.ai.ready) {
-    const tips = [];
-    const topCategory = Object.entries(summary.byCategory).sort((a, b) => b[1] - a[1])[0];
-    if (topCategory) {
-      tips.push(`Highest recorded emissions category: ${topCategory[0]} (${topCategory[1].toFixed(2)} kg CO₂e). Review original invoices and efficiency measures here first.`);
-    } else {
-      tips.push('No audit entries provided yet. Add electricity, fuel, or process activity data to receive structured data observations.');
-    }
-    if (summary.missingDataWarnings.length) {
-      tips.push(`Missing-data check: ${summary.missingDataWarnings[0]}`);
-    }
-    return res.json({
-      configured: false,
-      mode: 'not_configured',
-      providerMessage: 'Live Green AI Assistant is not configured on this server. Set AI_API_KEY (and optionally AI_BASE_URL, AI_MODEL) in server environment variables to enable live AI analysis.',
-      totalKgCO2e: summary.totalKgCO2e,
-      dataCompletenessPercent: summary.dataCompletenessPercent,
-      ruleBasedObservations: tips,
-      advice: tips,
-      disclaimer: 'AI provider is NOT configured. The observations above are deterministic calculations from your entered data — not LLM output and not legal or regulatory advice.'
-    });
+  if (plant !== null && (typeof plant !== 'object' || Array.isArray(plant))) {
+    return res.status(400).json({ error: 'plant must be a valid object when provided.' });
+  }
+  if (typeof question !== 'string' || question.length > 2000) {
+    return res.status(400).json({ error: 'question must be a string of up to 2000 characters.' });
   }
 
-  if (!isValidBaseUrl(config.ai.baseUrl)) {
-    return res.status(500).json({ error: 'Configured AI_BASE_URL is invalid or blocked by security policy.' });
-  }
-
-  try {
-    const response = await fetch(`${config.ai.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.ai.apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: config.ai.model,
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are ChainLegender AI Green Assistant. Provide cautious, practical carbon accounting and energy-efficiency guidance strictly grounded in the supplied plant and audit data. Always: (1) distinguish confirmed facts from estimates, (2) state calculation assumptions and missing data, (3) cite official authorities (e.g., BEE, CEA, CPCB, MoEFCC, GHG Protocol, ISO 14064) only where relevant without fabricating numeric thresholds or deadlines, (4) never claim statutory compliance, carbon credits, or third-party certification. Write clean plain text.'
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              question: safeQuestion || 'Review my current plant emissions profile, identify missing data, and suggest prioritized reduction actions.',
-              plantContext: plant ? {
-                name: cleanText(plant.name, 100),
-                industry: cleanText(plant.industry, 80),
-                country: cleanText(plant.country, 60),
-                state: cleanText(plant.state, 60),
-                productionCapacity: cleanText(plant.production_capacity || plant.productionCapacity, 60),
-                reportingYear: cleanText(plant.reporting_year || plant.reportingYear, 20)
-              } : null,
-              emissionsSummary: summary,
-              recordsSample: cleanAudits.slice(0, 60)
-            })
-          }
-        ]
-      })
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(502).json({ error: 'AI provider returned an error. Verify server AI_API_KEY, AI_BASE_URL, and AI_MODEL.' });
-    }
-
-    res.json({
-      configured: true,
-      mode: 'ai_api',
-      model: config.ai.model,
-      totalKgCO2e: summary.totalKgCO2e,
-      dataCompletenessPercent: summary.dataCompletenessPercent,
-      advice: data.choices?.[0]?.message?.content || 'No response returned by AI provider.',
-      disclaimer: 'AI-generated guidance based on supplied data. Independently verify calculations, emission factors, and regulatory obligations before acting.'
-    });
-  } catch {
-    res.status(502).json({ error: 'Could not reach the configured AI provider.' });
-  }
+  const outcome = await callGeminiAdvisor({
+    question,
+    audits,
+    plant,
+    complianceScreening,
+    aiConfig: config.ai
+  });
+  return res.status(outcome.status).json(outcome.body);
 });
 
 // --- AUTHENTICATION (SUPABASE AUTH PROXY — NO FAKE AUTH) ---

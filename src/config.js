@@ -1,4 +1,13 @@
 import 'dotenv/config';
+import {
+  DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_GEMINI_BASE_URL,
+  DEFAULT_GEMINI_MODEL,
+  isAllowedGeminiBaseUrl,
+  isValidGeminiModel,
+  normalizeGeminiBaseUrl,
+  normalizeGeminiModel
+} from './services/geminiAdvisor.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
 const SUPABASE_ANON_KEY = (process.env.SUPABASE_ANON_KEY || '').trim();
@@ -7,8 +16,14 @@ const RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
 const RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
 const RAZORPAY_WEBHOOK_SECRET = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
 const AI_API_KEY = (process.env.AI_API_KEY || '').trim();
-const AI_BASE_URL = (process.env.AI_BASE_URL || 'https://api.openai.com/v1').trim().replace(/\/$/, '');
-const AI_MODEL = (process.env.AI_MODEL || 'gpt-4.1-mini').trim();
+const AI_BASE_URL = normalizeGeminiBaseUrl(process.env.AI_BASE_URL || DEFAULT_GEMINI_BASE_URL);
+const AI_MODEL = normalizeGeminiModel(process.env.AI_MODEL || DEFAULT_GEMINI_MODEL);
+const AI_TIMEOUT_MS = Math.min(Math.max(Number(process.env.AI_TIMEOUT_MS) || DEFAULT_AI_TIMEOUT_MS, 1000), 60_000);
+const AI_CONFIG_ISSUE = !isAllowedGeminiBaseUrl(AI_BASE_URL)
+  ? 'AI_INVALID_BASE_URL'
+  : !isValidGeminiModel(AI_MODEL)
+    ? 'AI_INVALID_MODEL'
+    : null;
 const EMAIL_PROVIDER_KEY = (process.env.EMAIL_API_KEY || process.env.SMTP_HOST || '').trim();
 const SMS_PROVIDER_KEY = (process.env.SMS_API_KEY || process.env.TWILIO_AUTH_TOKEN || '').trim();
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
@@ -43,10 +58,15 @@ export const config = {
     webhookReady: Boolean(RAZORPAY_WEBHOOK_SECRET)
   },
   ai: {
+    provider: 'google_gemini',
+    providerLabel: 'Google Gemini Developer API',
     apiKey: AI_API_KEY,
     baseUrl: AI_BASE_URL,
     model: AI_MODEL,
-    ready: Boolean(AI_API_KEY)
+    defaultModel: DEFAULT_GEMINI_MODEL,
+    timeoutMs: AI_TIMEOUT_MS,
+    configIssue: AI_CONFIG_ISSUE,
+    ready: Boolean(AI_API_KEY && !AI_CONFIG_ISSUE)
   },
   messaging: {
     emailConfigured: Boolean(EMAIL_PROVIDER_KEY),
@@ -129,7 +149,11 @@ export function getPublicFeatureFlags() {
     cloudDatabase: config.supabase.ready,
     authentication: config.supabase.ready,
     aiAdvisor: config.ai.ready,
+    aiProvider: 'google_gemini',
+    aiProviderLabel: config.ai.providerLabel,
     aiModel: config.ai.ready ? config.ai.model : null,
+    aiDefaultModel: config.ai.defaultModel,
+    aiConfigIssue: config.ai.configIssue,
     payment: config.razorpay.ready,
     paymentWebhook: config.razorpay.webhookReady,
     documentOCR: true,

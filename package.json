@@ -7,8 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "build": "node --check server.js && node --check src/config.js && node --check src/middleware/security.js && node --check src/services/supabase.js && node --check src/data/emissionFactors.js && node --check src/data/indiaCompliance.js && node --check src/data/internationalCompliance.js && node --check src/engines/carbonEngine.js && node --check src/engines/complianceEngine.js && node --check src/engines/ocrEngine.js && node --check public/pages-info.js && node --check public/app.js",
-    "lint": "node --check server.js && node --check src/config.js && node --check src/middleware/security.js && node --check src/services/supabase.js && node --check public/pages-info.js && node --check public/app.js",
+    "build": "node --check server.js && node --check src/config.js && node --check src/middleware/security.js && node --check src/services/supabase.js && node --check src/services/geminiAdvisor.js && node --check src/data/emissionFactors.js && node --check src/data/indiaCompliance.js && node --check src/data/internationalCompliance.js && node --check src/engines/carbonEngine.js && node --check src/engines/complianceEngine.js && node --check src/engines/ocrEngine.js && node --check public/pages-info.js && node --check public/app.js",
+    "lint": "node --check server.js && node --check src/config.js && node --check src/middleware/security.js && node --check src/services/supabase.js && node --check src/services/geminiAdvisor.js && node --check public/pages-info.js && node --check public/app.js",
     "test": "node --test tests/*.test.js"
   },
   "engines": {"node": ">=20"},

@@ -7,6 +7,13 @@ import { extractUtilityBillData } from '../src/engines/ocrEngine.js';
 import { DEFAULT_EMISSION_FACTORS } from '../src/data/emissionFactors.js';
 import { escapeHtml, isValidBaseUrl, safeUrl, sanitizeCsvCell, timingSafeEqualHex, validateUuid, verifyMagicBytes } from '../src/middleware/security.js';
 import { UNVERIFIED_THRESHOLD_MSG } from '../src/data/indiaCompliance.js';
+import {
+  DEFAULT_GEMINI_BASE_URL,
+  DEFAULT_GEMINI_MODEL,
+  buildGeminiEndpoint,
+  callGeminiAdvisor,
+  isAllowedGeminiBaseUrl
+} from '../src/services/geminiAdvisor.js';
 import { app } from '../server.js';
 
 function createMinimalPdfBuffer(text) {
@@ -141,7 +148,7 @@ describe('Security Utilities', () => {
 
   it('escapes HTML, validates safe URLs, and blocks loopback/metadata URLs', () => {
     assert.equal(escapeHtml('<script>alert("x")</script>'), '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
-    assert.equal(isValidBaseUrl('https://api.openai.com/v1'), true);
+    assert.equal(isValidBaseUrl('https://example.com/v1'), true);
     assert.equal(isValidBaseUrl('http://127.0.0.1:8080'), false);
     assert.equal(isValidBaseUrl('http://169.254.169.254/latest/meta-data/'), false);
     assert.equal(safeUrl('javascript:alert(1)'), null);
@@ -186,12 +193,41 @@ describe('Express HTTP API Integration', () => {
     await new Promise(resolve => server.close(resolve));
   });
 
-  it('GET /api/health returns healthy feature flags', async () => {
+  it('GET /api/health returns accurate aiAdvisor and google_gemini provider metadata', async () => {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.features.documentOCR, true);
+    assert.equal(body.features.aiProvider, 'google_gemini');
+    assert.equal(body.features.aiProviderLabel, 'Google Gemini Developer API');
+    assert.equal(body.features.aiDefaultModel, 'gemini-3.5-flash-lite');
+    assert.equal(body.features.aiConfigIssue, null);
+    assert.equal(body.features.aiAdvisor, Boolean(process.env.AI_API_KEY));
+    assert.equal(JSON.stringify(body).includes('AIza'), false);
+  });
+
+  it('POST /api/advisor validates malformed audits, plant, and question payloads', async () => {
+    const badAudits = await fetch(`${baseUrl}/api/advisor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audits: 'not-an-array' })
+    });
+    assert.equal(badAudits.status, 400);
+
+    const badPlant = await fetch(`${baseUrl}/api/advisor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audits: [], plant: ['bad'] })
+    });
+    assert.equal(badPlant.status, 400);
+
+    const longQ = await fetch(`${baseUrl}/api/advisor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audits: [], question: 'x'.repeat(2500) })
+    });
+    assert.equal(longQ.status, 400);
   });
 
   it('GET /api/emission-factors returns methodology metadata on every factor', async () => {
@@ -247,7 +283,11 @@ describe('Express HTTP API Integration', () => {
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.configured, false);
+    assert.equal(data.provider, 'google_gemini');
     assert.equal(data.mode, 'not_configured');
+    assert.equal(data.source, 'deterministic_only');
+    assert.equal(data.aiRecommendation, null);
+    assert.ok(data.deterministicSummary);
   });
 
   it('POST /api/scan parses an uploaded TXT utility bill safely', async () => {
@@ -320,5 +360,235 @@ describe('Express HTTP API Integration', () => {
       body: '{}'
     });
     assert.equal(whRes.status, 503);
+  });
+});
+
+describe('Google Gemini Developer API Advisor Service', () => {
+  const samplePlant = {
+    name: 'Pune Unit II',
+    industry: 'iron_steel',
+    country: 'India',
+    state: 'Maharashtra',
+    annualProduction: 1000,
+    exportsToEu: true,
+    isListed: false,
+    reportingYear: 'FY 2025-26'
+  };
+  const sampleAudits = [
+    { name: 'Grid power', source: 'electricity', scope: 'scope_2', category: 'Purchased Electricity', quantity: 1000, unit: 'kWh', kg: 716, period: '2026-01' },
+    { name: 'DG diesel', source: 'diesel', scope: 'scope_1', category: 'Fuel Combustion', quantity: 100, unit: 'litres', kg: 268, period: '2026-01' }
+  ];
+
+  it('builds the default gemini-3.5-flash-lite generateContent URL and allows custom AI_MODEL', () => {
+    assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');
+    assert.equal(DEFAULT_GEMINI_BASE_URL, 'https://generativelanguage.googleapis.com/v1beta');
+    assert.equal(
+      buildGeminiEndpoint('', ''),
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+    );
+    assert.equal(
+      buildGeminiEndpoint(undefined, 'models/gemini-3.5-flash'),
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent'
+    );
+  });
+
+  it('rejects non-HTTPS, external, spoofed, userinfo, query, and non-443 AI_BASE_URL values', () => {
+    assert.equal(isAllowedGeminiBaseUrl('https://generativelanguage.googleapis.com/v1beta'), true);
+    assert.equal(isAllowedGeminiBaseUrl('https://generativelanguage.googleapis.com:443/v1'), true);
+    assert.equal(isAllowedGeminiBaseUrl(''), true);
+    assert.equal(isAllowedGeminiBaseUrl('http://generativelanguage.googleapis.com/v1beta'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://api.openai.com/v1'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://generativelanguage.googleapis.com.evil.com/v1beta'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://sub.generativelanguage.googleapis.com/v1beta'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://user:pass@generativelanguage.googleapis.com/v1beta'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://generativelanguage.googleapis.com:8443/v1beta'), false);
+    assert.equal(isAllowedGeminiBaseUrl('https://generativelanguage.googleapis.com/v1beta?key=bad'), false);
+    assert.equal(isAllowedGeminiBaseUrl('http://127.0.0.1:9999'), false);
+  });
+
+  it('calls official generateContent endpoint with default model, x-goog-api-key header, and full context', async () => {
+    let capturedUrl = '';
+    let capturedOpts = null;
+    const fakeSecret = 'TEST_ONLY_NON_REAL_KEY_XYZ';
+    const mockFetch = async (url, opts) => {
+      capturedUrl = url;
+      capturedOpts = opts;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'Key Observations: Electricity (716 kg CO2e) is the largest logged source.' }
+                ]
+              }
+            }
+          ]
+        })
+      };
+    };
+
+    const out = await callGeminiAdvisor({
+      question: 'Prioritize reductions and flag missing data.',
+      plant: samplePlant,
+      audits: sampleAudits,
+      aiConfig: { apiKey: fakeSecret, model: '', baseUrl: '' },
+      fetchImpl: mockFetch
+    });
+
+    assert.equal(out.status, 200);
+    assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+    assert.equal(capturedUrl.includes(fakeSecret), false);
+    assert.equal(capturedOpts.headers['x-goog-api-key'], fakeSecret);
+
+    const reqBody = JSON.parse(capturedOpts.body);
+    assert.ok(reqBody.systemInstruction?.parts?.[0]?.text.includes('NEVER invent emission factors'));
+    const sentPayload = JSON.parse(reqBody.contents[0].parts[0].text);
+    assert.equal(sentPayload.emissionsSummary.scope1KgCO2e, 268);
+    assert.equal(sentPayload.emissionsSummary.scope2KgCO2e, 716);
+    assert.equal(sentPayload.emissionsSummary.scope3KgCO2e, 0);
+    assert.ok(sentPayload.missingDataChecks.some(w => w.includes('Scope 3')));
+    assert.ok(sentPayload.complianceScreening.india.length >= 6);
+    assert.ok(sentPayload.complianceScreening.international.length >= 8);
+
+    assert.equal(out.body.configured, true);
+    assert.equal(out.body.mode, 'gemini_api');
+    assert.equal(out.body.source, 'ai_generated');
+    assert.equal(out.body.provider, 'google_gemini');
+    assert.equal(out.body.model, 'gemini-3.5-flash-lite');
+    assert.ok(out.body.aiRecommendation.includes('Electricity'));
+    assert.equal(out.body.deterministicSummary.totalKgCO2e, 984);
+    assert.equal(JSON.stringify(out.body).includes(fakeSecret), false);
+  });
+
+  it('handles missing API key without making any network call', async () => {
+    let called = false;
+    const out = await callGeminiAdvisor({
+      question: 'Check my inventory',
+      plant: samplePlant,
+      audits: sampleAudits,
+      aiConfig: { apiKey: '' },
+      fetchImpl: async () => { called = true; throw new Error('Should not call fetch'); }
+    });
+    assert.equal(called, false);
+    assert.equal(out.status, 200);
+    assert.equal(out.body.configured, false);
+    assert.equal(out.body.mode, 'not_configured');
+    assert.equal(out.body.source, 'deterministic_only');
+    assert.equal(out.body.aiRecommendation, null);
+    assert.equal(out.body.deterministicSummary.totalKgCO2e, 984);
+  });
+
+  it('handles invalid API key (400 API_KEY_INVALID and 403) without leaking secrets', async () => {
+    const secret = 'BAD_KEY_SECRET_999';
+    for (const [status, apiStatus, msg] of [
+      [400, 'INVALID_ARGUMENT', 'API key not valid. Please pass a valid API key.'],
+      [403, 'PERMISSION_DENIED', 'Permission denied for key BAD_KEY_SECRET_999']
+    ]) {
+      const out = await callGeminiAdvisor({
+        question: 'Test',
+        plant: samplePlant,
+        audits: sampleAudits,
+        aiConfig: { apiKey: secret, model: 'gemini-3.5-flash-lite' },
+        fetchImpl: async () => ({
+          ok: false,
+          status,
+          json: async () => ({ error: { code: status, status: apiStatus, message: msg } })
+        })
+      });
+      assert.equal(out.status, 502);
+      assert.equal(out.body.code, 'AI_INVALID_API_KEY');
+      assert.equal(JSON.stringify(out.body).includes(secret), false);
+      assert.ok(out.body.deterministicSummary);
+    }
+  });
+
+  it('handles request timeouts cleanly with HTTP 504', async () => {
+    const out = await callGeminiAdvisor({
+      question: 'Test timeout',
+      plant: samplePlant,
+      audits: sampleAudits,
+      aiConfig: { apiKey: 'test-key', model: 'gemini-3.5-flash-lite', timeoutMs: 1000 },
+      fetchImpl: async (_url, { signal }) => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        assert.ok(signal instanceof AbortSignal);
+        throw err;
+      }
+    });
+    assert.equal(out.status, 504);
+    assert.equal(out.body.code, 'AI_TIMEOUT');
+    assert.ok(out.body.deterministicSummary);
+  });
+
+  it('handles rate limits, overload (503), missing models, 5xx errors, malformed JSON, empty responses, and invalid host/model', async () => {
+    const cases = [
+      {
+        name: '429 rate limit',
+        fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ error: { status: 'RESOURCE_EXHAUSTED' } }) }),
+        expectStatus: 429,
+        expectCode: 'AI_RATE_LIMIT'
+      },
+      {
+        name: '503 service unavailable',
+        fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({ error: { status: 'UNAVAILABLE', message: 'High demand' } }) }),
+        expectStatus: 503,
+        expectCode: 'AI_SERVICE_UNAVAILABLE'
+      },
+      {
+        name: '404 model not found',
+        fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({ error: { status: 'NOT_FOUND' } }) }),
+        expectStatus: 502,
+        expectCode: 'AI_MODEL_NOT_FOUND'
+      },
+      {
+        name: '500 upstream error',
+        fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({ error: { message: 'Internal failure' } }) }),
+        expectStatus: 502,
+        expectCode: 'AI_PROVIDER_ERROR'
+      },
+      {
+        name: 'malformed JSON',
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Bad JSON'); } }),
+        expectStatus: 502,
+        expectCode: 'AI_INVALID_RESPONSE'
+      },
+      {
+        name: 'empty candidates',
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ candidates: [] }) }),
+        expectStatus: 502,
+        expectCode: 'AI_EMPTY_RESPONSE'
+      }
+    ];
+
+    for (const tc of cases) {
+      const out = await callGeminiAdvisor({
+        question: tc.name,
+        plant: samplePlant,
+        audits: sampleAudits,
+        aiConfig: { apiKey: 'test-key', model: 'gemini-3.5-flash-lite' },
+        fetchImpl: tc.fetchImpl
+      });
+      assert.equal(out.status, tc.expectStatus, tc.name);
+      assert.equal(out.body.code, tc.expectCode, tc.name);
+    }
+
+    for (const badUrl of ['http://127.0.0.1:9999', 'https://evil.example/v1beta', 'http://generativelanguage.googleapis.com/v1beta']) {
+      const badHost = await callGeminiAdvisor({
+        question: 'Test host check',
+        aiConfig: { apiKey: 'test-key', model: 'gemini-3.5-flash-lite', baseUrl: badUrl }
+      });
+      assert.equal(badHost.status, 500, badUrl);
+      assert.equal(badHost.body.code, 'AI_INVALID_BASE_URL', badUrl);
+    }
+
+    const badModel = await callGeminiAdvisor({
+      question: 'Test model',
+      aiConfig: { apiKey: 'test-key', model: '../secrets' }
+    });
+    assert.equal(badModel.status, 500);
+    assert.equal(badModel.body.code, 'AI_INVALID_MODEL');
   });
 });

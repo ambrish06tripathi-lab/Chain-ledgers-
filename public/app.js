@@ -41,6 +41,11 @@ const state = {
     cloudDatabase: false,
     authentication: false,
     aiAdvisor: false,
+    aiProvider: 'google_gemini',
+    aiProviderLabel: 'Google Gemini Developer API',
+    aiModel: null,
+    aiDefaultModel: 'gemini-3.5-flash-lite',
+    aiConfigIssue: null,
     payment: false,
     paymentWebhook: false,
     documentOCR: true,
@@ -873,6 +878,32 @@ function renderScanner() {
 
 function renderAssistant() {
   const aiReady = Boolean(state.features.aiAdvisor);
+  const aiProviderLabel = state.features.aiProviderLabel || 'Google Gemini Developer API';
+  const aiDefaultModel = state.features.aiDefaultModel || 'gemini-3.5-flash-lite';
+  const aiConfigIssue = state.features.aiConfigIssue || null;
+  const statusBanner = aiReady
+    ? `
+      <div class="notice notice-success" style="margin-bottom:18px">
+        ${esc(aiProviderLabel)} configured on server · Model: <code>${esc(state.features.aiModel || aiDefaultModel)}</code>. API keys remain strictly server-side.
+      </div>
+    `
+    : aiConfigIssue === 'AI_INVALID_BASE_URL'
+      ? `
+      <div class="notice notice-error" style="margin-bottom:18px">
+        <strong>${esc(aiProviderLabel)} configuration error (<code>AI_INVALID_BASE_URL</code>):</strong> <code>AI_BASE_URL</code> must use HTTPS with exact hostname <code>generativelanguage.googleapis.com</code> (default: <code>https://generativelanguage.googleapis.com/v1beta</code>). Remove any legacy non-Gemini URL (such as <code>https://api.openai.com/v1</code>) in server environment variables and redeploy.
+      </div>
+    `
+      : aiConfigIssue === 'AI_INVALID_MODEL'
+        ? `
+      <div class="notice notice-error" style="margin-bottom:18px">
+        <strong>${esc(aiProviderLabel)} configuration error (<code>AI_INVALID_MODEL</code>):</strong> Configured <code>AI_MODEL</code> contains unsupported characters. Clear <code>AI_MODEL</code> to use the default (<code>${esc(aiDefaultModel)}</code>) or specify a supported Gemini model ID.
+      </div>
+    `
+        : `
+      <div class="notice" style="margin-bottom:18px">
+        <strong>${esc(aiProviderLabel)} not configured on server:</strong> Set <code>AI_API_KEY</code> in server environment variables to enable live Gemini responses (default model: <code>${esc(aiDefaultModel)}</code>; optional <code>AI_MODEL</code> and <code>AI_BASE_URL</code>). Submitting a prompt below runs only a transparent deterministic data check from your recorded entries — never fake AI output.
+      </div>
+    `;
   return `
     <div class="page-header">
       <div>
@@ -883,22 +914,15 @@ function renderAssistant() {
       ${plantSelectorHtml()}
     </div>
 
-    ${!aiReady ? `
-      <div class="notice" style="margin-bottom:18px">
-        <strong>AI provider not configured on server:</strong> Set <code>AI_API_KEY</code> (and optionally <code>AI_BASE_URL</code> and <code>AI_MODEL</code>) in server environment variables to enable live LLM responses. Submitting a prompt below runs only a transparent deterministic data check from your recorded entries — never fake AI output.
-      </div>
-    ` : `
-      <div class="notice notice-success" style="margin-bottom:18px">
-        Live AI provider configured (${esc(state.features.aiModel || 'OpenAI-compatible')}). API keys remain strictly server-side.
-      </div>
-    `}
+    ${statusBanner}
 
     <div class="surface stack">
       <div class="chat-log" id="chatLog">
         ${state.chatHistory.length ? state.chatHistory.map(m => `
           <div class="chat-msg ${m.role === 'user' ? 'user' : ''}">
-            ${m.meta ? `<div class="hint" style="margin-bottom:4px">${esc(m.meta)}</div>` : ''}
-            <div>${esc(m.text)}</div>
+            ${m.meta ? `<div class="hint" style="margin-bottom:6px;font-weight:600">${esc(m.meta)}</div>` : ''}
+            ${m.deterministic ? `<div class="notice notice-neutral" style="margin-bottom:10px;white-space:pre-wrap"><strong>Deterministic data summary (computed from your records):</strong>\n${esc(m.deterministic)}</div>` : ''}
+            <div style="white-space:pre-wrap">${esc(m.text)}</div>
           </div>
         `).join('') : `
           <div class="empty-state">
@@ -909,10 +933,10 @@ function renderAssistant() {
       <form id="aiForm" class="stack" style="gap:10px;border-top:1px solid var(--border);padding-top:16px">
         <div class="field">
           <label for="aiQuestion">Your question</label>
-          <textarea id="aiQuestion" rows="2" placeholder="e.g. Which emission source should my plant inspect first, and what data is missing?"></textarea>
+          <textarea id="aiQuestion" rows="2" maxlength="1000" placeholder="e.g. Which emission source should my plant inspect first, and what data is missing?"></textarea>
         </div>
         <div class="btn-row">
-          <button type="submit" class="btn btn-primary">${aiReady ? 'Ask Green AI Assistant' : 'Run Deterministic Data Check'}</button>
+          <button type="submit" class="btn btn-primary">${aiReady ? 'Ask Gemini Green Assistant' : 'Run Deterministic Data Check'}</button>
           <button type="button" class="btn" id="clearChatBtn">Clear history</button>
         </div>
       </form>
@@ -2059,18 +2083,50 @@ document.addEventListener('submit', async e => {
     const q = $('aiQuestion')?.value?.trim() || 'Analyze my emissions data and missing fields.';
     state.chatHistory.push({ role: 'user', text: q });
     renderCurrentRoute();
+    const formatDet = det => {
+      if (!det) return '';
+      const lines = [
+        `Total: ${fmtNum(det.totalKgCO2e)} kg CO₂e (${fmtNum(det.totalTCO2e, 3)} tCO₂e) · Completeness: ${det.dataCompletenessPercent}%`,
+        `Scope 1: ${fmtNum(det.scope1KgCO2e)} kg · Scope 2: ${fmtNum(det.scope2KgCO2e)} kg · Scope 3: ${fmtNum(det.scope3KgCO2e)} kg`
+      ];
+      if (det.missingDataWarnings?.length) lines.push(`Missing data: ${det.missingDataWarnings.join(' ')}`);
+      return lines.join('\n');
+    };
     try {
       const res = await api('/api/advisor', {
         method: 'POST',
-        json: { question: q, audits: activePlantAudits(), plant: activePlant() }
+        json: {
+          question: q,
+          audits: activePlantAudits(),
+          plant: activePlant(),
+          complianceScreening: state.lastCompliance
+        }
       });
-      const text = Array.isArray(res.advice) ? res.advice.join('\n\n') : String(res.advice || res.providerMessage || '');
-      const meta = res.mode === 'ai_api'
-        ? `Live AI (${res.model}) — verify before regulatory decisions`
-        : 'AI provider NOT configured — deterministic data check only';
-      state.chatHistory.push({ role: 'assistant', meta, text: `${res.providerMessage ? res.providerMessage + '\n\n' : ''}${text}\n\n${res.disclaimer || ''}` });
+      const detText = formatDet(res.deterministicSummary);
+      if (res.mode === 'gemini_api' && res.aiRecommendation) {
+        state.chatHistory.push({
+          role: 'assistant',
+          meta: `AI-Generated Recommendation · Google Gemini (${res.model})`,
+          deterministic: detText,
+          text: `${res.aiRecommendation}\n\n${res.disclaimer || ''}`
+        });
+      } else {
+        const obs = Array.isArray(res.ruleBasedObservations) ? res.ruleBasedObservations.join('\n\n') : String(res.advice || '');
+        state.chatHistory.push({
+          role: 'assistant',
+          meta: 'Gemini API NOT configured — deterministic data check only',
+          deterministic: detText,
+          text: `${res.providerMessage ? res.providerMessage + '\n\n' : ''}${obs}\n\n${res.disclaimer || ''}`
+        });
+      }
     } catch (err) {
-      state.chatHistory.push({ role: 'assistant', meta: 'Error', text: err.message });
+      const detText = formatDet(err?.data?.deterministicSummary);
+      state.chatHistory.push({
+        role: 'assistant',
+        meta: `Error (${err?.data?.code || 'REQUEST_FAILED'}) — Live AI unavailable`,
+        deterministic: detText,
+        text: err.message
+      });
     }
     renderCurrentRoute();
     return;

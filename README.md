@@ -22,14 +22,40 @@ The platform starts and serves all core modules cleanly even when optional exter
 3. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally `ADMIN_EMAILS` (comma-separated admin emails) on the server.
 4. Never expose `SUPABASE_SERVICE_ROLE_KEY` to frontend code or commit `.env`.
 
-## Green AI Assistant Configuration
+## Green AI Assistant Configuration (Google Gemini Developer API)
 
-Set server-side variables for any OpenAI-compatible chat completions endpoint:
-- `AI_API_KEY`
-- `AI_BASE_URL` (default: `https://api.openai.com/v1`)
-- `AI_MODEL` (default: `gpt-4.1-mini`)
+The Green AI Assistant calls the official Google Gemini Developer API REST `generateContent` endpoint strictly from the backend (`POST /api/advisor`), passing your API key via the `x-goog-api-key` header (never in URL query strings, frontend bundles, logs, or API responses).
 
-When `AI_API_KEY` is unset, the API explicitly returns `configured: false` and displays a clear configuration notice alongside transparent deterministic observations from user data.
+Configure these server-side environment variables:
+- `AI_API_KEY` — Your Google Gemini Developer API key (required to enable live AI).
+- `AI_MODEL` — Supported Gemini model ID (default: `gemini-3.5-flash-lite`).
+- `AI_BASE_URL` — Optional API base URL override (default: `https://generativelanguage.googleapis.com/v1beta`; must use HTTPS with exact hostname `generativelanguage.googleapis.com`).
+- `AI_TIMEOUT_MS` — Optional upstream request timeout in ms (`1000`–`60000`, default: `15000`).
+
+Model note: `gemini-3.5-flash-lite` was live-verified against the Gemini Developer API (`200 OK`). During verification, `gemini-2.5-flash` returned `404` (unavailable to new users) and `gemini-3.8-flash` returned temporary `503`/timeout responses. You can override `AI_MODEL` with any other supported model available to your key.
+
+Behavior guarantees:
+- Each request includes plant context, Scope 1/2/3 breakdowns, missing-data checks, and server-computed India/International compliance screening results.
+- Responses separate `deterministicSummary` (math from your logged records) from `aiRecommendation` (Gemini output).
+- When `AI_API_KEY` is unset, `GET /api/health` reports `features.aiAdvisor: false` and `POST /api/advisor` returns `configured: false`, `mode: "not_configured"`, and `source: "deterministic_only"` without fabricating AI output.
+- Upstream invalid keys, unknown models, rate limits, temporary overload, timeouts, and provider failures return explicit HTTP errors (`502`, `429`, `503`, `504`) alongside `deterministicSummary` so failures are never masked as AI output.
+
+## Deploying on Render
+
+1. Connect the repository to Render as a **Web Service** (or apply the included `render.yaml` Blueprint).
+2. Set:
+   - **Runtime:** Node (`>= 20`)
+   - **Build Command:** `npm install`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. In the Render dashboard under **Environment**, set:
+   - `NODE_ENV=production`
+   - `APP_BASE_URL=https://<your-service>.onrender.com` (so QR Green Passport lookup URLs resolve to your live HTTPS domain)
+   - `AI_API_KEY=<your-gemini-api-key>`
+   - `AI_MODEL=gemini-3.5-flash-lite` (or leave blank for the default; remove any legacy `gpt-4.1-mini` value)
+   - Optional `AI_BASE_URL` (leave blank to use `https://generativelanguage.googleapis.com/v1beta`; remove any legacy `https://api.openai.com/v1` value) and `AI_TIMEOUT_MS` (default `15000`)
+   - Optional Supabase (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_EMAILS`) and Razorpay (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`) variables.
+4. After deploying, verify `GET https://<your-service>.onrender.com/api/health` returns `"aiAdvisor": true` and `"aiProvider": "google_gemini"`, then send a live question from the **Green AI Assistant** page to confirm end-to-end Gemini connectivity.
 
 ## Razorpay Payments & Webhooks
 
@@ -43,10 +69,10 @@ Point a Razorpay webhook (`payment.captured`, `order.paid`) to `POST /api/paymen
 
 ## Security safeguards
 
-- Static files are served strictly from `/public` (server source files, `.env`, `schema.sql`, and `package.json` are never publicly served).
+- Static files are served strictly from `/public` (server source files, `.env`, `schema.sql`, and `package.json` return HTTP `404`).
 - Helmet CSP blocks inline script injection and unauthorized framing.
 - In-memory rate limiters protect API, auth, OCR upload, and AI routes.
-- Upload filter restricts MIME types and extensions to PDF/PNG/JPG/JPEG/WEBP/TXT/CSV (10 MB max, memory storage).
+- Upload filter restricts MIME types and extensions to PDF/PNG/JPG/JPEG/WEBP/TXT/CSV (10 MB max, memory storage, magic-byte validation).
 - Auth tokens are kept strictly in browser memory (never persisted in `localStorage`).
 - All dynamic values rendered in HTML and verification pages are escaped.
 
@@ -54,4 +80,4 @@ Point a Razorpay webhook (`payment.captured`, `order.paid`) to `POST /api/paymen
 
 - **Compliance screening:** Regulatory thresholds that vary by sector/state/notification are labeled *"Official threshold not verified — manual regulatory review required."* Screening never guarantees statutory compliance.
 - **Green Passport:** A platform-generated sustainability record only — NOT a government-issued carbon certificate, carbon credit, or third-party verified certification.
-- **Render deployment:** Set `APP_BASE_URL` to your deployed HTTPS URL so QR passport lookup links resolve to your live domain.
+- **AI transparency:** Live AI recommendations are generated only when `AI_API_KEY` is configured and the Gemini API request succeeds; they never replace verified calculations or qualified regulatory review.
