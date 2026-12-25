@@ -219,10 +219,20 @@ const razorpay = config.razorpay.ready
   : null;
 
 // Static assets — strictly limited to /public so server code & secrets are never exposed
-app.use(express.static(PUBLIC_DIR, { maxAge: '1h', dotfiles: 'ignore' }));
+// HTML/JS/CSS always revalidate (no-cache) so deploys never leave browsers running stale app.js logic
+app.use(express.static(PUBLIC_DIR, {
+  maxAge: '1h',
+  dotfiles: 'ignore',
+  setHeaders: (res, filePath) => {
+    if (/\.(html|js|css)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
 
 // --- HEALTH & PUBLIC CONFIG ---
 app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
     service: 'ChainLegender AI Carbon Intelligence Platform',
@@ -371,6 +381,7 @@ app.post('/api/scan', scanLimiter, documentUpload.single('file'), async (req, re
 
 // --- GREEN AI ASSISTANT (GOOGLE GEMINI DEVELOPER API) ---
 app.post('/api/advisor', aiLimiter, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const { audits = [], plant = null, question = '', complianceScreening = null } = req.body || {};
   if (!Array.isArray(audits) || audits.length > 500) {
     return res.status(400).json({ error: 'audits must be an array of up to 500 entries.' });
@@ -997,6 +1008,7 @@ app.get('/{*splat}', (req, res) => {
   if (reqPath.includes('/.') || reqPath.startsWith('/.') || path.extname(reqPath)) {
     return res.status(404).type('text/plain').send('Not found');
   }
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 

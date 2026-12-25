@@ -281,13 +281,32 @@ function buildDeterministicResponse({
   };
 }
 
+function sanitizeLogMessage(value, secret = '') {
+  let text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (secret) {
+    text = text.split(secret).join('[REDACTED]');
+  }
+  text = text.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]');
+  return text.slice(0, 240);
+}
+
+function logGeminiEvent(logger, level, event) {
+  if (!logger) return;
+  const fn = typeof logger[level] === 'function' ? logger[level] : logger.log;
+  if (typeof fn !== 'function') return;
+  try {
+    fn.call(logger, `[gemini-advisor] ${JSON.stringify(event)}`);
+  } catch { /* never let logging break advisor responses */ }
+}
+
 export async function callGeminiAdvisor({
   question = '',
   audits = [],
   plant = null,
   complianceScreening = null,
   aiConfig,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  logger = console
 }) {
   const ctx = buildAdvisorContext({ question, audits, plant, complianceScreening });
   const apiKey = String(aiConfig?.apiKey || '').trim();
@@ -343,6 +362,7 @@ export async function callGeminiAdvisor({
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
 
   let response;
   try {
@@ -370,7 +390,16 @@ export async function callGeminiAdvisor({
     });
   } catch (err) {
     clearTimeout(timer);
+    const elapsedMs = Date.now() - startedAt;
     if (err?.name === 'AbortError' || controller.signal.aborted) {
+      logGeminiEvent(logger, 'warn', {
+        endpoint,
+        model,
+        httpStatus: null,
+        errorCode: 'AI_TIMEOUT',
+        reason: 'timeout',
+        elapsedMs
+      });
       return {
         status: 504,
         body: buildDeterministicResponse({
@@ -382,6 +411,15 @@ export async function callGeminiAdvisor({
         })
       };
     }
+    logGeminiEvent(logger, 'warn', {
+      endpoint,
+      model,
+      httpStatus: null,
+      errorCode: 'AI_NETWORK_ERROR',
+      reason: 'network_error',
+      errorMessage: sanitizeLogMessage(err?.message, apiKey),
+      elapsedMs
+    });
     return {
       status: 502,
       body: buildDeterministicResponse({
@@ -396,10 +434,20 @@ export async function callGeminiAdvisor({
     clearTimeout(timer);
   }
 
+  const elapsedMs = Date.now() - startedAt;
   let data;
   try {
     data = await response.json();
-  } catch {
+  } catch (err) {
+    logGeminiEvent(logger, 'warn', {
+      endpoint,
+      model,
+      httpStatus: response.status,
+      errorCode: 'AI_INVALID_RESPONSE',
+      reason: 'invalid_response',
+      parseError: sanitizeLogMessage(err?.message, apiKey),
+      elapsedMs
+    });
     return {
       status: 502,
       body: buildDeterministicResponse({
@@ -414,6 +462,16 @@ export async function callGeminiAdvisor({
 
   if (!response.ok) {
     const mapped = classifyGeminiHttpError(response.status, data);
+    logGeminiEvent(logger, 'warn', {
+      endpoint,
+      model,
+      httpStatus: response.status,
+      errorCode: mapped.code,
+      apiStatus: sanitizeLogMessage(data?.error?.status, apiKey) || null,
+      apiMessage: sanitizeLogMessage(data?.error?.message, apiKey) || null,
+      reason: 'provider_error',
+      elapsedMs
+    });
     return {
       status: mapped.httpStatus,
       body: buildDeterministicResponse({
@@ -429,6 +487,15 @@ export async function callGeminiAdvisor({
   const aiText = extractGeminiText(data);
   if (!aiText) {
     const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
+    logGeminiEvent(logger, 'warn', {
+      endpoint,
+      model,
+      httpStatus: response.status,
+      errorCode: 'AI_EMPTY_RESPONSE',
+      finishReason: sanitizeLogMessage(blockReason, apiKey) || null,
+      reason: 'empty_response',
+      elapsedMs
+    });
     return {
       status: 502,
       body: buildDeterministicResponse({
@@ -442,6 +509,14 @@ export async function callGeminiAdvisor({
       })
     };
   }
+
+  logGeminiEvent(logger, 'info', {
+    endpoint,
+    model,
+    httpStatus: response.status,
+    source: ADVISOR_MODE_GEMINI,
+    elapsedMs
+  });
 
   return {
     status: 200,

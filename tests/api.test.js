@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import { calculateEmission, convertUnit, summarizeEmissions } from '../src/engines/carbonEngine.js';
 import { assessPlantCompliance } from '../src/engines/complianceEngine.js';
@@ -193,9 +194,10 @@ describe('Express HTTP API Integration', () => {
     await new Promise(resolve => server.close(resolve));
   });
 
-  it('GET /api/health returns accurate aiAdvisor and google_gemini provider metadata', async () => {
+  it('GET /api/health returns accurate aiAdvisor, google_gemini metadata, and no-store cache header', async () => {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.features.documentOCR, true);
@@ -205,6 +207,14 @@ describe('Express HTTP API Integration', () => {
     assert.equal(body.features.aiConfigIssue, null);
     assert.equal(body.features.aiAdvisor, Boolean(process.env.AI_API_KEY));
     assert.equal(JSON.stringify(body).includes('AIza'), false);
+  });
+
+  it('serves /app.js and /index.html with Cache-Control: no-cache to prevent stale client bundles', async () => {
+    for (const asset of ['/app.js', '/pages-info.js', '/styles.css', '/']) {
+      const res = await fetch(`${baseUrl}${asset}`);
+      assert.equal(res.status, 200, asset);
+      assert.equal(res.headers.get('cache-control'), 'no-cache', asset);
+    }
   });
 
   it('POST /api/advisor validates malformed audits, plant, and question payloads', async () => {
@@ -274,13 +284,14 @@ describe('Express HTTP API Integration', () => {
     assert.equal(bad.status, 400);
   });
 
-  it('POST /api/advisor returns honest unconfigured status when AI_API_KEY is unset', async () => {
+  it('POST /api/advisor returns honest unconfigured status and no-store header when AI_API_KEY is unset', async () => {
     const res = await fetch(`${baseUrl}/api/advisor`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ audits: [], question: 'Help reduce emissions' })
     });
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
     const data = await res.json();
     assert.equal(data.configured, false);
     assert.equal(data.provider, 'google_gemini');
@@ -629,5 +640,96 @@ describe('Google Gemini Developer API Advisor Service', () => {
     assert.equal(badModel.body.mode, 'deterministic_only');
     assert.equal(badModel.body.model, null);
     assert.equal(badModel.body.aiRecommendation, null);
+  });
+
+  it('handles network failures cleanly with HTTP 502 and emits secret-free diagnostic logs', async () => {
+    const logs = [];
+    const logger = {
+      info: msg => logs.push(msg),
+      warn: msg => logs.push(msg),
+      error: msg => logs.push(msg)
+    };
+    const secret = 'AIzaFAKE_SECRET_KEY_1234567890';
+    const out = await callGeminiAdvisor({
+      question: 'Test network failure',
+      plant: samplePlant,
+      audits: sampleAudits,
+      aiConfig: { apiKey: secret, model: 'gemini-3.5-flash-lite' },
+      logger,
+      fetchImpl: async () => { throw new TypeError(`fetch failed for key ${secret}`); }
+    });
+    assert.equal(out.status, 502);
+    assert.equal(out.body.code, 'AI_NETWORK_ERROR');
+    assert.equal(out.body.source, 'deterministic_only');
+    assert.equal(out.body.mode, 'deterministic_only');
+    assert.equal(out.body.model, null);
+    assert.equal(out.body.aiRecommendation, null);
+    assert.equal(logs.length, 1);
+    assert.ok(logs[0].includes('gemini-3.5-flash-lite'));
+    assert.ok(logs[0].includes('AI_NETWORK_ERROR'));
+    assert.equal(logs[0].includes(secret), false);
+    assert.equal(logs[0].includes('Pune Unit II'), false);
+
+    // Verify invalid API key error logs redact secrets and record HTTP status + apiStatus
+    const keyLogs = [];
+    await callGeminiAdvisor({
+      question: 'Check redaction',
+      plant: samplePlant,
+      audits: sampleAudits,
+      aiConfig: { apiKey: secret, model: 'gemini-3.5-flash-lite' },
+      logger: { info: m => keyLogs.push(m), warn: m => keyLogs.push(m), error: m => keyLogs.push(m) },
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: { status: 'PERMISSION_DENIED', message: `Key ${secret} rejected` } })
+      })
+    });
+    assert.equal(keyLogs.length, 1);
+    assert.ok(keyLogs[0].includes('"httpStatus":403'));
+    assert.ok(keyLogs[0].includes('"apiStatus":"PERMISSION_DENIED"'));
+    assert.equal(keyLogs[0].includes(secret), false);
+    assert.equal(keyLogs[0].includes('Pune Unit II'), false);
+  });
+
+  it('frontend buildAssistantEntry renders authoritative status and conditional footer for both modes', () => {
+    const appSrc = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+    const match = appSrc.match(/const buildAssistantEntry = payload => \{[\s\S]*?\n    \};/);
+    assert.ok(match, 'buildAssistantEntry helper should exist in public/app.js');
+    const formatDet = det => (det ? `Total: ${det.totalKgCO2e}` : '');
+    const buildAssistantEntry = new Function('formatDet', `${match[0]}; return buildAssistantEntry;`)(formatDet);
+
+    const live = buildAssistantEntry({
+      source: 'gemini_api',
+      model: 'gemini-3.5-flash-lite',
+      deterministicSummary: { totalKgCO2e: 984 },
+      aiRecommendation: 'Prioritize purchased electricity.'
+    });
+    assert.equal(live.source, 'gemini_api');
+    assert.equal(live.meta, 'Live AI Response — Google Gemini');
+    assert.equal(live.model, 'gemini-3.5-flash-lite');
+    assert.ok(live.disclaimer.includes('AI-generated guidance from Google Gemini'));
+
+    const fallback = buildAssistantEntry({
+      source: 'deterministic_only',
+      model: 'gemini-3.5-flash-lite',
+      deterministicSummary: { totalKgCO2e: 984 },
+      ruleBasedObservations: ['Review electricity invoices first.'],
+      error: 'Gemini API request timed out.',
+      disclaimer: 'AI-generated guidance from Google Gemini'
+    });
+    assert.equal(fallback.source, 'deterministic_only');
+    assert.equal(fallback.meta, 'AI provider unavailable — deterministic analysis only');
+    assert.equal(fallback.model, null);
+    assert.equal(fallback.aiText, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(fallback.disclaimer), false);
+
+    const missingText = buildAssistantEntry({
+      source: 'gemini_api',
+      model: 'gemini-3.5-flash-lite',
+      aiRecommendation: '   '
+    });
+    assert.equal(missingText.source, 'deterministic_only');
+    assert.equal(missingText.model, null);
+    assert.equal(/AI-generated guidance from Google Gemini/i.test(missingText.disclaimer), false);
   });
 });
