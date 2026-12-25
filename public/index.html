@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#060d0b">
+  <meta name="description" content="ChainLegender AI is a multi-plant ClimateTech and carbon intelligence platform for Scope 1, 2, and 3 accounting, document OCR extraction, Indian and international compliance screening, and Green Passport records.">
+  <meta property="og:title" content="ChainLegender AI | Carbon Intelligence Platform">
+  <meta property="og:description" content="Measure plant emissions, screen Indian and international compliance obligations, extract utility bill data with human review, and generate traceable Green Passport records.">
+  <title>ChainLegender AI | Carbon Intelligence Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="is-public-page">
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:12px;min-width:0">
+      <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle navigation menu" aria-expanded="false">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <button type="button" class="topbar-brand" data-route="home">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="7" fill="#32d692"/>
+          <path d="M10 12h6a4 4 0 0 1 0 8h-6a4 4 0 0 1 0-8Zm6 4h6a4 4 0 0 1 0 8h-6" fill="none" stroke="#041d12" stroke-width="2.6" stroke-linecap="round" transform="translate(0 -2)"/>
+        </svg>
+        <span>ChainLegender AI</span>
+      </button>
+    </div>
+
+    <nav class="topbar-nav" aria-label="Primary">
+      <button type="button" class="topbar-link" data-route="features">Features</button>
+      <button type="button" class="topbar-link" data-route="solutions">Solutions</button>
+      <button type="button" class="topbar-link" data-route="india-compliance">India</button>
+      <button type="button" class="topbar-link" data-route="international-compliance">Global</button>
+      <button type="button" class="topbar-link" data-route="pricing">Pricing</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-primary" id="topPrimaryBtn" data-route="dashboard">Open Workspace</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Platform navigation"></aside>
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+    <main class="main-viewport" id="appRoot" tabindex="-1"></main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

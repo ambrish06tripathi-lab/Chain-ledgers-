@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: chainlegender-ai
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_BASE_URL
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: AI_MODEL
+        value: gpt-4.1-mini
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: PLAN_STARTER_AMOUNT_PAISE
+        sync: false
+      - key: PLAN_STARTER_PRICE_LABEL
+        sync: false
+      - key: PLAN_PRO_AMOUNT_PAISE
+        value: "499900"
+      - key: PLAN_PRO_PRICE_LABEL
+        value: ₹4,999 / month (proposed)
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMS_API_KEY
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
